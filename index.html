@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<title>Procam</title>
+<meta name="claude:search" content="Procam adalah aplikasi kamera web dengan filter, color grading, import LUT .cube, dan AI Enhance otomatis, mirip GCam. Pengguna membuka kamera, memilih preset, mengatur slider warna, lalu memotret dan menyimpan foto. Tampilan gelap bergaya aplikasi kamera ponsel.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#000;--fg:#fff;--ac:#ffb400;--pn:rgba(20,20,20,.88);box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif;overflow:hidden}
+#app{position:relative;height:100%;display:flex;flex-direction:column}
+#view{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;position:relative}
+canvas{max-width:100%;max-height:100%}
+#msg{position:absolute;text-align:center;padding:24px;color:#bbb}
+#top{position:absolute;top:8px;left:0;right:0;display:flex;justify-content:space-between;padding:0 14px;align-items:center}
+.logo{font-weight:800;letter-spacing:1px}.logo b{color:var(--ac)}
+.ib{background:var(--pn);border:0;color:var(--fg);border-radius:20px;padding:8px 12px;font-size:13px}
+#panel{background:var(--pn);padding:8px 0;min-height:96px;max-height:170px;overflow:auto}
+.row{display:flex;gap:8px;overflow-x:auto;padding:4px 12px}
+.chip{flex:0 0 auto;background:#2a2a2a;border:1px solid #333;color:#ddd;border-radius:16px;padding:8px 14px}
+.chip.on{background:var(--ac);color:#000;border-color:var(--ac)}
+.sl{display:flex;align-items:center;gap:8px;padding:3px 14px}.sl label{width:84px;color:#bbb;font-size:12px}.sl input{flex:1;accent-color:var(--ac)}
+.tabs{display:flex;justify-content:space-around;background:#111}
+.tabs button{background:none;border:0;color:#999;padding:10px 6px;flex:1;font-size:13px}.tabs button.on{color:var(--ac);border-bottom:2px solid var(--ac)}
+#bar{display:flex;align-items:center;justify-content:space-around;padding:10px 0;background:#000}
+#shut{width:68px;height:68px;border-radius:50%;border:4px solid #fff;background:#fff;box-shadow:inset 0 0 0 4px #000}
+#shut:active{transform:scale(.92)}
+#thumb{width:48px;height:48px;border-radius:10px;background:#222 center/cover;border:1px solid #444}
+#flip{width:48px;height:48px;border-radius:50%;background:#222;border:0;color:#fff;font-size:20px}
+.note{padding:6px 14px;color:#999;font-size:12px}
+</style></head><body>
+<div id="app">
+ <div id="view"><canvas id="cv"></canvas><div id="msg">Mengaktifkan kamera…<br>Izinkan akses kamera saat diminta.</div>
+  <div id="top"><div class="logo">PRO<b>CAM</b></div><button class="ib" id="cmp">Bandingkan (tahan)</button></div></div>
+ <div id="panel"></div>
+ <div class="tabs" id="tabs"><button data-t="f" class="on">Filter</button><button data-t="g">Grade</button><button data-t="l">LUT</button><button data-t="a">AI</button></div>
+ <div id="bar"><a id="thumbA" download="procam.jpg"><div id="thumb"></div></a><button id="shut" aria-label="Foto"></button><button id="flip">⟲</button></div>
+</div>
+<script>
+const $=s=>document.querySelector(s),cv=$('#cv'),gl=cv.getContext('webgl',{preserveDrawingBuffer:true});
+const vid=document.createElement('video');vid.playsInline=true;vid.muted=true;
+const P0={exp:0,con:0,sat:0,temp:0,tint:0,hi:0,sh:0,vig:0,grain:0,split:0,lut:1};
+let P={...P0},shC=[.1,.4,.5],hiC=[1,.7,.4],lutN=2,lutOn=false,compare=false,facing='environment',stream;
+const PRESETS={Normal:{},Cinematic:{con:.2,sat:-.1,split:.5,vig:.3,sh:.1,grain:.1},'Teal&Orange':{con:.15,sat:.15,split:.8,temp:.1},Vivid:{sat:.5,con:.2,hi:-.1},Film:{con:.1,sat:-.2,temp:.08,grain:.35,vig:.2,sh:.15},'Hitam Putih':{sat:-1,con:.3,grain:.2},Hangat:{temp:.35,sat:.1,exp:.05},Dingin:{temp:-.35,tint:.05},Moody:{exp:-.2,con:.3,sat:-.25,vig:.5,sh:-.1}};
+const SPL={'Teal&Orange':[[.0,.45,.5],[1,.65,.35]],Cinematic:[[.05,.3,.45],[1,.8,.55]],Film:[[.2,.35,.3],[1,.85,.6]]};
+const vs='attribute vec2 p;varying vec2 v;void main(){v=p*.5+.5;v.y=1.-v.y;gl_Position=vec4(p,0,1);}';
+const fs=`precision highp float;varying vec2 v;uniform sampler2D T,L;uniform float exp_,con,sat,temp,tint,hi,sh,vig,grain,split,lutI,N,on,seed;uniform vec3 shC,hiC;
+vec3 lut(vec3 c){float s=N-1.;float b=c.b*s,b0=floor(b),b1=min(b0+1.,s),f=b-b0;
+vec2 a=vec2((b0*N+c.r*s+.5)/(N*N),(c.g*s+.5)/N),d=vec2((b1*N+c.r*s+.5)/(N*N),(c.g*s+.5)/N);return mix(texture2D(L,a).rgb,texture2D(L,d).rgb,f);}
+void main(){vec3 c=texture2D(T,v).rgb;if(on>.5){
+c*=pow(2.,exp_);c.r+=temp*.1;c.b-=temp*.1;c.g+=tint*.1;
+float l=dot(c,vec3(.299,.587,.114));
+c+=sh*.25*(1.-smoothstep(0.,.5,l));c+=hi*.25*smoothstep(.5,1.,l);
+c=(c-.5)*(1.+con)+.5;
+l=dot(c,vec3(.299,.587,.114));c=mix(vec3(l),c,1.+sat);
+c+=split*.15*(shC-.3)*(1.-l)+split*.15*(hiC-.5)*l;
+c=clamp(c,0.,1.);
+if(lutI>0.)c=mix(c,lut(c),lutI);
+vec2 q=v-.5;c*=1.-vig*dot(q,q)*2.2;
+c+=(fract(sin(dot(v*1000.+seed,vec2(12.9898,78.233)))*43758.5453)-.5)*grain*.25;}
+gl_FragColor=vec4(clamp(c,0.,1.),1.);}`;
+function sh_(t,s){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);return o}
+const pr=gl.createProgram();gl.attachShader(pr,sh_(gl.VERTEX_SHADER,vs));gl.attachShader(pr,sh_(gl.FRAGMENT_SHADER,fs));gl.linkProgram(pr);gl.useProgram(pr);
+const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+const al=gl.getAttribLocation(pr,'p');gl.enableVertexAttribArray(al);gl.vertexAttribPointer(al,2,gl.FLOAT,false,0,0);
+const U=n=>gl.getUniformLocation(pr,n);
+function mk(unit){const t=gl.createTexture();gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,t);
+[gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER].forEach(k=>gl.texParameteri(gl.TEXTURE_2D,k,gl.LINEAR));
+[gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T].forEach(k=>gl.texParameteri(gl.TEXTURE_2D,k,gl.CLAMP_TO_EDGE));return t}
+mk(0);mk(1);gl.uniform1i(U('T'),0);gl.uniform1i(U('L'),1);
+function setLut(N,data){lutN=N;gl.activeTexture(gl.TEXTURE1);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,N*N,N,0,gl.RGB,gl.UNSIGNED_BYTE,data)}
+setLut(2,new Uint8Array(12*3));
+function parseCube(txt){let N=0,d=[];for(const ln of txt.split('\n')){const s=ln.trim();if(!s||s[0]=='#')continue;
+if(s.startsWith('LUT_3D_SIZE'))N=+s.split(/\s+/)[1];else if(/^[-\d.]/.test(s)){const a=s.split(/\s+/).map(Number);if(a.length>=3)d.push(a)}}
+if(!N||d.length!=N**3)throw 'LUT 3D tidak valid';const o=new Uint8Array(N*N*N*3);
+for(let b=0;b<N;b++)for(let g=0;g<N;g++)for(let r=0;r<N;r++){const e=d[r+g*N+b*N*N],x=b*N+r,i=(g*N*N+x)*3;
+o[i]=e[0]*255;o[i+1]=e[1]*255;o[i+2]=e[2]*255}return[N,o]}
+function draw(){requestAnimationFrame(draw);if(vid.readyState<2)return;
+if(cv.width!=vid.videoWidth){cv.width=vid.videoWidth;cv.height=vid.videoHeight;gl.viewport(0,0,cv.width,cv.height);$('#msg').style.display='none'}
+gl.activeTexture(gl.TEXTURE0);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,vid);
+const f=(n,x)=>gl.uniform1f(U(n),x);f('exp_',P.exp);f('con',P.con);f('sat',P.sat);f('temp',P.temp);f('tint',P.tint);f('hi',P.hi);f('sh',P.sh);f('vig',P.vig);f('grain',P.grain);f('split',P.split);
+f('lutI',lutOn?P.lut:0);f('N',lutN);f('on',compare?0:1);f('seed',Math.random());
+gl.uniform3fv(U('shC'),shC);gl.uniform3fv(U('hiC'),hiC);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}
+async function start(){try{stream&&stream.getTracks().forEach(t=>t.stop());
+stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1920},height:{ideal:1080}},audio:false});
+vid.srcObject=stream;await vid.play();cv.width=0}catch(e){$('#msg').innerHTML='Kamera tidak bisa dibuka.<br>Pastikan izin kamera aktif, atau buka file ini langsung di browser HP (Chrome/Safari).'}}
+const SL=[['exp','Exposure',-1,1],['con','Kontras',-.5,.5],['sat','Saturasi',-1,1],['temp','Suhu',-1,1],['tint','Tint',-1,1],['hi','Highlight',-1,1],['sh','Shadow',-1,1],['vig','Vignette',0,1],['grain','Grain',0,1],['split','Split tone',0,1]];
+const panel=$('#panel');let tab='f',cur='Normal';
+function sliders(list){return list.map(([k,n,a,b])=>`<div class="sl"><label>${n}</label><input type="range" min="${a}" max="${b}" step=".01" value="${P[k]}" data-k="${k}"></div>`).join('')}
+function render(){
+if(tab=='f')panel.innerHTML='<div class="row">'+Object.keys(PRESETS).map(n=>`<button class="chip ${n==cur?'on':''}" data-p="${n}">${n}</button>`).join('')+'</div>'+`<div class="note">Intensitas LUT dipakai di tab LUT.</div>`;
+if(tab=='g')panel.innerHTML=sliders(SL);
+if(tab=='l')panel.innerHTML=`<div class="row"><label class="chip on">Impor LUT .cube<input type="file" id="lf" accept=".cube" hidden></label><button class="chip" id="lo">${lutOn?'LUT: ON':'LUT: OFF'}</button></div>`+sliders([['lut','Intensitas LUT',0,1]])+'<div class="note">Muat file LUT 3D (.cube) dari colorist favoritmu.</div>';
+if(tab=='a')panel.innerHTML='<div class="row"><button class="chip on" id="ai">✨ AI Enhance (auto)</button><button class="chip" id="rs">Reset</button></div><div class="note" id="an">Analisis frame: exposure, kontras, saturasi, shadow & warna otomatis.</div>';
+panel.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{cur=b.dataset.p;P={...P0,lut:P.lut,...PRESETS[cur]};const s=SPL[cur];if(s){shC=s[0];hiC=s[1]}render()});
+panel.querySelectorAll('input[data-k]').forEach(i=>i.oninput=()=>P[i.dataset.k]=+i.value);
+const lf=$('#lf');if(lf)lf.onchange=async e=>{try{const[N,d]=parseCube(await e.target.files[0].text());setLut(N,d);lutOn=true;render()}catch(x){alert(x)}};
+const lo=$('#lo');if(lo)lo.onclick=()=>{lutOn=!lutOn;render()};
+const ai=$('#ai');if(ai)ai.onclick=aiEnhance;const rs=$('#rs');if(rs)rs.onclick=()=>{P={...P0};cur='Normal';render()}}
+function aiEnhance(){const c=document.createElement('canvas');c.width=96;c.height=64;const x=c.getContext('2d');x.drawImage(vid,0,0,96,64);
+const d=x.getImageData(0,0,96,64).data,n=d.length/4,h=new Array(256).fill(0);let sum=0,sat=0,R=0,B=0;
+for(let i=0;i<d.length;i+=4){const l=Math.round(.299*d[i]+.587*d[i+1]+.114*d[i+2]);h[l]++;sum+=l;const mx=Math.max(d[i],d[i+1],d[i+2]),mn=Math.min(d[i],d[i+1],d[i+2]);sat+=mx?(mx-mn)/mx:0;R+=d[i];B+=d[i+2]}
+const mean=sum/n/255;sat/=n;let a=0,lo=0,hi_=255;for(let i=0;i<256;i++){a+=h[i];if(a>n*.02){lo=i;break}}a=0;for(let i=255;i>=0;i--){a+=h[i];if(a>n*.02){hi_=i;break}}
+const rng=(hi_-lo)/255,dark=h.slice(0,64).reduce((s,v)=>s+v,0)/n,bright=h.slice(200).reduce((s,v)=>s+v,0)/n;
+const cl=(v,m)=>Math.max(-m,Math.min(m,v));
+P.exp=cl(Math.log2(.45/Math.max(mean,.05)),.8);P.con=cl((.85-rng)*.8,.35);P.sat=cl((.38-sat)*1.4,.4);
+P.sh=cl(dark*1.2,.5);P.hi=cl(-bright*1.2,.5);P.temp=cl((B-R)/n/255*1.5,.25);P.vig=.12;P.grain=.03;
+const msg=`AI menerapkan: exposure ${P.exp.toFixed(2)}, kontras ${P.con.toFixed(2)}, shadow +${P.sh.toFixed(2)}, saturasi ${P.sat.toFixed(2)}`;
+tab='g';$('#tabs').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.t=='g'));render();panel.insertAdjacentHTML('beforeend',`<div class="note">${msg}</div>`)}
+$('#tabs').onclick=e=>{const t=e.target.dataset.t;if(!t)return;tab=t;$('#tabs').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b==e.target));render()};
+const cmp=$('#cmp');['pointerdown'].forEach(k=>cmp.addEventListener(k,()=>compare=true));['pointerup','pointerleave','pointercancel'].forEach(k=>cmp.addEventListener(k,()=>compare=false));
+$('#flip').onclick=()=>{facing=facing=='environment'?'user':'environment';start()};
+$('#shut').onclick=()=>{cv.toBlob(b=>{nativeSave(b);const u=URL.createObjectURL(b);$('#thumb').style.backgroundImage=`url(${u})`;$('#thumbA').href=u;$('#thumbA').download='procam_'+Date.now()+'.jpg'},'image/jpeg',.95)};
+function nativeSave(b){const F=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.Filesystem;if(!F)return;const r=new FileReader();
+r.onload=async()=>{try{await F.writeFile({path:'Procam/procam_'+Date.now()+'.jpg',data:r.result.split(',')[1],directory:'DOCUMENTS',recursive:true});
+const m=$('#msg');m.style.display='block';m.style.cssText+=';top:40%;background:#000a;border-radius:12px;padding:10px 16px';m.textContent='Tersimpan di Documents/Procam';setTimeout(()=>m.style.display='none',1500)}catch(e){alert('Gagal simpan: '+e.message)}};r.readAsDataURL(b)}
+render();start();draw();
+</script></body></html>
